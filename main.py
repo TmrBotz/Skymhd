@@ -8,6 +8,8 @@ skymovieshd.free (homepage)
 └── a[href]          → howblogs.xyz/XXXXX
    └── hubcloud.*    → gamerxyt → fsl + 10gbps + pixel
 
+Har post ka sirf 1 link: priority FSL → 10Gbps → Pixel
+
 Routes:
   /        → homepage ke pehle 5 posts ka JSON
   /health  → {"status": "ok"}
@@ -40,7 +42,10 @@ BASE_URL    = os.environ.get("SKYMOVIESHD_URL", "https://skymovieshd.free/")
 POST_LIMIT  = 5
 PORT        = int(os.environ.get("PORT", "8000"))
 
-# ✅ Sirf naam match hoga — end me .com / .in / .dev / .foo / .co.in kuch bhi chalega
+# ✅ Link priority — chhota number = pehle
+PRIORITY = {"fsl": 0, "10gbps": 1, "pixel": 2}
+
+# ✅ Sirf hubcloud — naam match hoga — end me .com / .in / .dev / .foo / .co.in kuch bhi chalega
 # www. aur subdomain bhi chalega
 SITE_REGEX = re.compile(
     r"(^|\.)(hubcloud)\.[a-z]{2,}(\.[a-z]{2,})?$",
@@ -151,13 +156,13 @@ def _resolve_hubcloud(url: str) -> list:
         # ── FSL Server: id="fsl"
         fsl = soup2.find("a", id="fsl")
         if fsl and fsl.get("href") and fsl["href"].startswith("http"):
-            links.append({"label": "FSL Server", "url": fsl["href"].strip()})
+            links.append({"server": "fsl", "label": "FSL Server", "url": fsl["href"].strip()})
             log.info(f"  [hubcloud] ✓ FSL: {fsl['href'][:60]}")
 
         # ── 10Gbps: btn-danger
         danger = soup2.find("a", class_=lambda c: c and "btn-danger" in c)
         if danger and danger.get("href") and danger["href"].startswith("http"):
-            links.append({"label": "10Gbps Server", "url": danger["href"].strip()})
+            links.append({"server": "10gbps", "label": "10Gbps Server", "url": danger["href"].strip()})
             log.info(f"  [hubcloud] ✓ 10Gbps: {danger['href'][:60]}")
 
         # ── PixelServer: JS se override hota hai
@@ -171,13 +176,13 @@ def _resolve_hubcloud(url: str) -> list:
                 break
 
         if pxl_real and pxl_real.startswith("http"):
-            links.append({"label": "PixelServer", "url": pxl_real})
+            links.append({"server": "pixel", "label": "PixelServer", "url": pxl_real})
             log.info(f"  [hubcloud] ✓ Pixel (JS): {pxl_real[:60]}")
         else:
             # Fallback: id="pxl-1" ka static href
             pxl_tag = soup2.find("a", id="pxl-1")
             if pxl_tag and pxl_tag.get("href") and pxl_tag["href"].startswith("http"):
-                links.append({"label": "PixelServer", "url": pxl_tag["href"].strip()})
+                links.append({"server": "pixel", "label": "PixelServer", "url": pxl_tag["href"].strip()})
                 log.info(f"  [hubcloud] ✓ Pixel (fallback): {pxl_tag['href'][:60]}")
 
     except Exception as e:
@@ -198,14 +203,6 @@ def _resolve_final(url: str) -> list:
         log.warning(f"  [resolver] Unknown domain, skip: {url}")
         return []
 
-
-def _resolve_howblogs_full(url: str) -> list:
-    allowed_urls = _resolve_howblogs(url)
-    all_links = []
-    for au in allowed_urls:
-        all_links.extend(_resolve_final(au))
-        time.sleep(1)
-    return all_links
 
 # ══════════════════════════════════════════════
 # 📡  HOMEPAGE SCRAPE
@@ -247,21 +244,33 @@ def fetch_latest_posts(limit: int = POST_LIMIT) -> list:
     return posts
 
 # ══════════════════════════════════════════════
-# 🕷️  MOVIE PAGE SCRAPE
+# 🕷️  MOVIE PAGE SCRAPE — sirf 1 best link
+# Priority: FSL → 10Gbps → Pixel
+# FSL milte hi baaki resolve karna band
 # ══════════════════════════════════════════════
 
-def scrape_download_links(movie_url: str) -> list:
+def _pick_best(links: list):
+    """links me se priority wala ek link return karo."""
+    valid = [l for l in links if l.get("server") in PRIORITY]
+    if not valid:
+        return None
+    return min(valid, key=lambda l: PRIORITY[l["server"]])
+
+
+def find_best_link(movie_url: str):
     """
-    Returns: [{"quality": str, "links": [{"label": str, "url": str}, ...]}, ...]
+    Returns: {"server", "label", "url"} ya None
     """
     log.info(f"[{SOURCE_NAME}] Scraping: {movie_url}")
-    result = []
 
     resp = SESSION.get(movie_url, timeout=15)
     resp.raise_for_status()
 
     soup = BeautifulSoup(resp.text, "html.parser")
     robiul_divs = soup.find_all("div", class_="Robiul")
+
+    best = None
+    tried = set()
 
     for robiul in robiul_divs:
         quality = robiul.get_text(strip=True)
@@ -280,25 +289,24 @@ def scrape_download_links(movie_url: str) -> list:
                         howblogs_urls.append(href)
             sibling = sibling.find_next_sibling()
 
-        if not howblogs_urls:
-            continue
-
-        all_links = []
-        seen_urls = set()
         for hb_url in howblogs_urls:
-            for lnk in _resolve_howblogs_full(hb_url):
-                if lnk["url"] not in seen_urls:
-                    seen_urls.add(lnk["url"])
-                    all_links.append(lnk)
+            for au in _resolve_howblogs(hb_url):
+                if au in tried:
+                    continue
+                tried.add(au)
+
+                cand = _pick_best(_resolve_final(au))
+                if cand and (best is None or PRIORITY[cand["server"]] < PRIORITY[best["server"]]):
+                    best = cand
+
+                if best and best["server"] == "fsl":
+                    log.info(f"[{SOURCE_NAME}] ✓ FSL mil gaya, baaki skip")
+                    return best
+
+                time.sleep(1)
             time.sleep(1)
 
-        if all_links:
-            result.append({"quality": quality, "links": all_links})
-            log.info(f"[{SOURCE_NAME}] ✓ {quality} — {len(all_links)} links")
-        else:
-            log.info(f"[{SOURCE_NAME}] ⛔ {quality} — koi link nahi mila, skip")
-
-    return result
+    return best
 
 # ══════════════════════════════════════════════
 # 🎯  BUILD RESPONSE (sequential, ek-ek post)
@@ -310,21 +318,32 @@ def build_data() -> dict:
 
     for post in posts:
         item = {
-            "post_id":   post["post_id"],
-            "title":     post["title"],
-            "url":       post["url"],
-            "qualities": [],
+            "post_id": post["post_id"],
+            "title":   post["title"],
+            "url":     post["url"],
+            "links":   [],
         }
         try:
-            item["qualities"] = scrape_download_links(post["url"])
+            best = find_best_link(post["url"])
+            if best:
+                item["links"] = [{
+                    "server": best["server"],
+                    "label":  best["label"],
+                    "host":   urlparse(best["url"]).hostname or "",
+                    "url":    best["url"],
+                }]
         except Exception as e:
             log.error(f"[{SOURCE_NAME}] Post fail ({post['post_id']}): {e}")
-            item["error"] = str(e)
 
         out.append(item)
         time.sleep(1)
 
-    return {"success": True, "count": len(out), "posts": out}
+    return {
+        "success": True,
+        "source":  SOURCE_NAME,
+        "count":   len(out),
+        "posts":   out,
+    }
 
 # ══════════════════════════════════════════════
 # 🚀  FASTAPI SERVER
@@ -341,7 +360,7 @@ async def root():
     except Exception as e:
         log.error(f"[{SOURCE_NAME}] Homepage error: {e}", exc_info=True)
         return JSONResponse(
-            {"success": False, "error": str(e), "count": 0, "posts": []},
+            {"success": False, "source": SOURCE_NAME, "count": 0, "posts": []},
             status_code=502,
         )
 
