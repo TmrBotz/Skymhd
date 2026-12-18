@@ -6,7 +6,6 @@ skymovieshd.free (homepage)
 └── div.Fmvideo > a  → movie/XXXX.html
 └── div.Robiul       → quality heading
 └── a[href]          → howblogs.xyz/XXXXX
-   └── gdflix.*      → instant + r2 + zfile
    └── hubcloud.*    → gamerxyt → fsl + 10gbps + pixel
 
 Routes:
@@ -42,9 +41,9 @@ POST_LIMIT  = 5
 PORT        = int(os.environ.get("PORT", "8000"))
 
 # ✅ Sirf naam match hoga — end me .com / .in / .dev / .foo / .co.in kuch bhi chalega
-# www. aur subdomain (new1.gdflix.dev) bhi chalega
+# www. aur subdomain bhi chalega
 SITE_REGEX = re.compile(
-    r"(^|\.)(gdflix|hubcloud)\.[a-z]{2,}(\.[a-z]{2,})?$",
+    r"(^|\.)(hubcloud)\.[a-z]{2,}(\.[a-z]{2,})?$",
     re.IGNORECASE,
 )
 
@@ -71,7 +70,7 @@ SESSION.headers.update(HEADERS)
 
 def _site_name(url: str):
     """
-    'gdflix' / 'hubcloud' return karta hai, warna None.
+    'hubcloud' return karta hai, warna None.
     TLD kuch bhi ho, farak nahi padta.
     """
     try:
@@ -83,7 +82,7 @@ def _site_name(url: str):
 
 # ══════════════════════════════════════════════
 # 🔗  RESOLVER: howblogs.xyz
-# Returns: list of allowed URLs (gdflix / hubcloud)
+# Returns: list of allowed URLs (hubcloud)
 # ══════════════════════════════════════════════
 
 def _resolve_howblogs(url: str) -> list:
@@ -187,53 +186,6 @@ def _resolve_hubcloud(url: str) -> list:
     return links
 
 # ══════════════════════════════════════════════
-# 🔗  RESOLVER: gdflix
-# gdflix.*/file/XXX
-#   → instant   [btn-danger]
-#   → r2.dev    [btn-outline-success]
-#   → /zfile/   [btn-secondary] — usi domain se urljoin
-# Returns: [{"label": str, "url": str}, ...]
-# ══════════════════════════════════════════════
-
-def _resolve_gdflix(url: str) -> list:
-    log.info(f"  [gdflix] Resolving: {url}")
-    links = []
-
-    try:
-        resp = SESSION.get(url, timeout=15)
-        resp.raise_for_status()
-        soup = BeautifulSoup(resp.text, "html.parser")
-
-        # ── Instant 10GBPS: btn-danger
-        danger = soup.find("a", class_=lambda c: c and "btn-danger" in c)
-        if danger and danger.get("href"):
-            href = danger["href"].strip()
-            if href.startswith("http"):
-                links.append({"label": "Instant 10GBPS", "url": href})
-                log.info(f"  [gdflix] ✓ Instant: {href[:60]}")
-
-        # ── Cloud R2: btn-outline-success
-        r2 = soup.find("a", class_=lambda c: c and "btn-outline-success" in c)
-        if r2 and r2.get("href"):
-            href = r2["href"].strip()
-            if href.startswith("http"):
-                links.append({"label": "Cloud R2", "url": href})
-                log.info(f"  [gdflix] ✓ R2: {href[:60]}")
-
-        # ── ZipDisk: btn-secondary → /zfile/... (relative)
-        secondary = soup.find("a", class_=lambda c: c and "btn-secondary" in c)
-        if secondary and secondary.get("href"):
-            href = secondary["href"].strip()
-            full = urljoin(url, href)
-            links.append({"label": "ZipDisk", "url": full})
-            log.info(f"  [gdflix] ✓ ZipDisk: {full[:60]}")
-
-    except Exception as e:
-        log.warning(f"  [gdflix] Error: {e}")
-
-    return links
-
-# ══════════════════════════════════════════════
 # 🔀  SMART RESOLVER — naam detect karke route karo
 # ══════════════════════════════════════════════
 
@@ -242,8 +194,6 @@ def _resolve_final(url: str) -> list:
 
     if site == "hubcloud":
         return _resolve_hubcloud(url)
-    elif site == "gdflix":
-        return _resolve_gdflix(url)
     else:
         log.warning(f"  [resolver] Unknown domain, skip: {url}")
         return []
