@@ -40,6 +40,9 @@ log = logging.getLogger("skymovieshd")
 SOURCE_NAME = "SkymoviesHD"
 BASE_URL    = os.environ.get("SKYMOVIESHD_URL", "https://skymovieshd.free/")
 POST_LIMIT  = 5
+
+# ✅ Sabhi posts me same default thumbnail (placeholder)
+DEFAULT_THUMBNAIL = "https://placehold.co/300x450/png?text=No+Thumbnail"
 PORT        = int(os.environ.get("PORT", "8000"))
 
 # ✅ Link priority — chhota number = pehle
@@ -317,33 +320,24 @@ def build_data() -> dict:
     out = []
 
     for post in posts:
-        item = {
-            "post_id": post["post_id"],
-            "title":   post["title"],
-            "url":     post["url"],
-            "links":   [],
-        }
+        mp4_url = None
         try:
             best = find_best_link(post["url"])
             if best:
-                item["links"] = [{
-                    "server": best["server"],
-                    "label":  best["label"],
-                    "host":   urlparse(best["url"]).hostname or "",
-                    "url":    best["url"],
-                }]
+                mp4_url = best["url"]
         except Exception as e:
             log.error(f"[{SOURCE_NAME}] Post fail ({post['post_id']}): {e}")
 
-        out.append(item)
+        out.append({
+            "post_id":   post["post_id"],
+            "title":     post["title"],
+            "thumbnail": DEFAULT_THUMBNAIL,
+            "mp4_url":   mp4_url,
+            "page_url":  post["url"],
+        })
         time.sleep(1)
 
-    return {
-        "success": True,
-        "source":  SOURCE_NAME,
-        "count":   len(out),
-        "posts":   out,
-    }
+    return {"success": True, "posts": out}
 
 # ══════════════════════════════════════════════
 # 🚀  FASTAPI SERVER
@@ -360,7 +354,7 @@ async def root():
     except Exception as e:
         log.error(f"[{SOURCE_NAME}] Homepage error: {e}", exc_info=True)
         return JSONResponse(
-            {"success": False, "source": SOURCE_NAME, "count": 0, "posts": []},
+            {"success": False, "posts": []},
             status_code=502,
         )
 
