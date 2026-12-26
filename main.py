@@ -13,7 +13,6 @@ Thumbnail: /poster/<post_id>.jpg (details + poster, movie page se).
 Refresh par sirf NEW posts; koi naya na ho to 1 demo post.
 
 Env vars:
-  TMDB_API_KEY  → TMDB v3 API key
   SKYMOVIESHD_URL (optional)
   PORT (optional)
 
@@ -27,7 +26,6 @@ import re
 import time
 import asyncio
 import logging
-import difflib
 import threading
 import requests
 import uvicorn
@@ -51,15 +49,7 @@ SOURCE_NAME = "SkymoviesHD"
 BASE_URL    = os.environ.get("SKYMOVIESHD_URL", "https://skymovieshd.free/")
 POST_LIMIT  = 5
 
-# ✅ Sabhi posts me same default thumbnail (placeholder)
-DEFAULT_THUMBNAIL = "https://placehold.co/300x450/png?text=No+Thumbnail"
 PORT        = int(os.environ.get("PORT", "8000"))
-
-# ✅ TMDB config
-TMDB_API_KEY    = os.environ.get("TMDB_API_KEY", "").strip()
-TMDB_API_BASE   = "https://api.themoviedb.org/3"
-TMDB_IMAGE_BASE = "https://image.tmdb.org/t/p/w780"   # landscape backdrop
-TMDB_MIN_SCORE  = 0.6                                  # title similarity threshold
 
 # ✅ Link priority — chhota number = pehle
 PRIORITY = {"fsl": 0, "10gbps": 1, "pixel": 2}
@@ -71,7 +61,7 @@ SITE_REGEX = re.compile(
     re.IGNORECASE,
 )
 
-# ✅ Memory state — pehle bheje gaye post_id + TMDB cache
+# ✅ Memory state — pehle bheje gaye post_id
 SEEN_IDS = set()
 
 # ✅ Koi naya post na ho tab ye jayega
@@ -82,7 +72,6 @@ DEMO_POST = {
     "mp4_url":   "https://www.w3schools.com/html/mov_bbb.mp4",
     "page_url":  "https://example.com/demo-post",
 }
-TMDB_CACHE = {}
 BUILD_LOCK = threading.Lock()   # do refresh ek saath aaye to duplicate na ho
 
 # ══════════════════════════════════════════════
@@ -194,104 +183,6 @@ def _clean_title(raw: str):
         title = re.sub(r"\s+", " ", re.sub(r"[^\w\s'&:\-]", " ", text)).strip()
 
     return title, year, is_series
-
-# ══════════════════════════════════════════════
-# 🎞️  TMDB — landscape backdrop thumbnail
-# ══════════════════════════════════════════════
-
-def _norm(s: str) -> str:
-    return re.sub(r"[^a-z0-9]+", " ", (s or "").lower()).strip()
-
-
-def _tmdb_get(path: str, params: dict) -> list:
-    """TMDB call. Error par exception raise hota hai."""
-    p = {"api_key": TMDB_API_KEY, "include_adult": "false", "language": "en-US"}
-    p.update(params)
-    r = requests.get(f"{TMDB_API_BASE}{path}", params=p, timeout=10)
-    r.raise_for_status()
-    return r.json().get("results", []) or []
-
-
-def _pick_backdrop(results: list, title: str):
-    """Best similar title wala result jiska backdrop ho. Weak match → None."""
-    target = _norm(title)
-    best_score, best_pop, best_path = 0.0, 0.0, None
-
-    for item in results:
-        if item.get("media_type") not in (None, "movie", "tv"):
-            continue
-        path = item.get("backdrop_path")
-        if not path:
-            continue
-
-        names = [item.get("title"), item.get("original_title"),
-                 item.get("name"), item.get("original_name")]
-        score = max(
-            (difflib.SequenceMatcher(None, target, _norm(n)).ratio() for n in names if n),
-            default=0.0,
-        )
-        pop = float(item.get("popularity") or 0)
-
-        if (score, pop) > (best_score, best_pop):
-            best_score, best_pop, best_path = score, pop, path
-
-    if best_path and best_score >= TMDB_MIN_SCORE:
-        return best_path
-    return None
-
-
-def _tmdb_search_backdrop(title: str, year, is_series: bool):
-    """Returns backdrop_path ya None. Network error par raise."""
-    path = None
-
-    if is_series:
-        params = {"query": title}
-        if year:
-            params["first_air_date_year"] = year
-        path = _pick_backdrop(_tmdb_get("/search/tv", params), title)
-        if not path and year:
-            path = _pick_backdrop(_tmdb_get("/search/tv", {"query": title}), title)
-    else:
-        params = {"query": title}
-        if year:
-            params["year"] = year
-        path = _pick_backdrop(_tmdb_get("/search/movie", params), title)
-        if not path and year:
-            path = _pick_backdrop(_tmdb_get("/search/movie", {"query": title}), title)
-
-    if not path:
-        path = _pick_backdrop(_tmdb_get("/search/multi", {"query": title}), title)
-
-    return path
-
-
-def get_thumbnail(raw_title: str) -> str:
-    """Kabhi raise nahi karta. Fail → DEFAULT_THUMBNAIL."""
-    try:
-        if not TMDB_API_KEY:
-            log.warning(f"[{SOURCE_NAME}] TMDB_API_KEY set nahi hai, default thumbnail")
-            return DEFAULT_THUMBNAIL
-
-        title, year, is_series = _clean_title(raw_title)
-        if not title:
-            return DEFAULT_THUMBNAIL
-
-        key = (title.lower(), year, is_series)
-        if key in TMDB_CACHE:
-            return TMDB_CACHE[key]
-
-        log.info(f"[TMDB] '{raw_title[:50]}' → '{title}' | {year} | {'series' if is_series else 'movie'}")
-        path = _tmdb_search_backdrop(title, year, is_series)
-        thumb = f"{TMDB_IMAGE_BASE}{path}" if path else DEFAULT_THUMBNAIL
-
-        # Sirf successful lookup cache hoga (network error cache nahi hota)
-        TMDB_CACHE[key] = thumb
-        log.info(f"[TMDB] {'✓ ' + thumb if path else '✗ no match, default'}")
-        return thumb
-
-    except Exception as e:
-        log.warning(f"[TMDB] Error: {e}")
-        return DEFAULT_THUMBNAIL
 
 # ══════════════════════════════════════════════
 # 🔗  RESOLVER: howblogs.xyz
