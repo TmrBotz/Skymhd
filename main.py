@@ -10,7 +10,7 @@ skymovieshd.free (homepage)
 
 Har post ka sirf 1 link: priority FSL → 10Gbps → Pixel
 Thumbnail: /poster/<post_id>.jpg (details + poster, movie page se).
-Refresh par saare posts aayenge; mil chuke links memory cache se.
+Refresh par sirf NEW posts; koi naya na ho to 1 demo post.
 
 Env vars:
   TMDB_API_KEY  → TMDB v3 API key
@@ -71,9 +71,17 @@ SITE_REGEX = re.compile(
     re.IGNORECASE,
 )
 
-# ✅ Memory state — mp4 link cache + TMDB cache
-MP4_CACHE = {}   # post_id → (mp4_url, saved_at)
-MP4_TTL = int(os.environ.get("MP4_TTL", str(3 * 3600)))   # seconds
+# ✅ Memory state — pehle bheje gaye post_id + TMDB cache
+SEEN_IDS = set()
+
+# ✅ Koi naya post na ho tab ye jayega
+DEMO_POST = {
+    "post_id":   "demo-post",
+    "title":     "Demo Post - No New Post",
+    "thumbnail": "https://placehold.co/1280x720/png?text=No+New+Post",
+    "mp4_url":   "https://www.w3schools.com/html/mov_bbb.mp4",
+    "page_url":  "https://example.com/demo-post",
+}
 TMDB_CACHE = {}
 BUILD_LOCK = threading.Lock()   # do refresh ek saath aaye to duplicate na ho
 
@@ -510,29 +518,30 @@ def find_best_link(movie_url: str):
 
 # ══════════════════════════════════════════════
 # 🎯  BUILD RESPONSE (sequential, ek-ek post)
-# Saare posts — cached link dobara scrape nahi hota
+# Sirf NEW posts — purane skip; kuch naya nahi to demo
 # ══════════════════════════════════════════════
 
 def build_data() -> dict:
     with BUILD_LOCK:
         posts = fetch_latest_posts()
+        new_posts = [p for p in posts if p["post_id"] not in SEEN_IDS]
+        log.info(f"[{SOURCE_NAME}] {len(new_posts)} new / {len(posts)} total")
 
         out = []
 
-        for post in posts:
+        for post in new_posts:
             mp4_url = None
-            cached = MP4_CACHE.get(post["post_id"])
-            if cached and time.time() - cached[1] < MP4_TTL:
-                mp4_url = cached[0]
-            else:
-                try:
-                    best = find_best_link(post["url"])
-                    if best:
-                        mp4_url = best["url"]
-                        MP4_CACHE[post["post_id"]] = (mp4_url, time.time())
-                except Exception as e:
-                    log.error(f"[{SOURCE_NAME}] Post fail ({post['post_id']}): {e}")
-                time.sleep(1)
+            try:
+                best = find_best_link(post["url"])
+                if best:
+                    mp4_url = best["url"]
+            except Exception as e:
+                log.error(f"[{SOURCE_NAME}] Post fail ({post['post_id']}): {e}")
+
+            # Link mila tabhi "seen" — warna agli refresh par dobara try hoga
+            if mp4_url:
+                SEEN_IDS.add(post["post_id"])
+            time.sleep(1)
 
             out.append({
                 "post_id":   post["post_id"],
@@ -542,7 +551,7 @@ def build_data() -> dict:
                 "page_url":  post["url"],
             })
 
-        return {"success": True, "posts": out}
+        return {"success": True, "posts": out or [DEMO_POST]}
 
 # ══════════════════════════════════════════════
 # 🚀  FASTAPI SERVER
