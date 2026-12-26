@@ -3,6 +3,7 @@ import io
 import os
 import re
 import random
+import base64
 import logging
 import threading
 from collections import OrderedDict
@@ -11,6 +12,7 @@ from urllib.parse import quote, urljoin
 from bs4 import BeautifulSoup
 from fastapi import APIRouter, Response
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
+from db import get_settings
 
 log = logging.getLogger("skymovieshd")
 
@@ -23,21 +25,11 @@ _RENDER_SLOTS = threading.Semaphore(3)
 FONT_DIR = "/usr/share/fonts/truetype/dejavu/"
 EMOJI_FONT = "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf"
 
-CHANNEL = "@SkyHub4u"
-WATERMARKS = [   # har poster par random ek line
-    ("📥", "Download & Watch Online"),
-    ("🔥", "Latest Movies & Web Series Daily"),
-    ("🎬", "Join for More"),
-    ("⚡", "Fast Direct Links"),
-    ("🍿", "Popcorn Ready? Join Now"),
-]
-
-
 def poster_link(post_id: str) -> str:
     base = (os.environ.get("RENDER_EXTERNAL_URL")
             or os.environ.get("PUBLIC_URL")
             or f"http://localhost:{os.environ.get('PORT', '8000')}")
-    return f"{base.rstrip('/')}/poster/{quote(post_id, safe='')}.jpg"
+    return f"{base.rstrip('/')}/poster/{quote(post_id, safe='')}.jpg?v={get_settings()['version']}"
 
 
 def _font(size: int, bold: bool = False):
@@ -58,19 +50,37 @@ def _emoji(char: str, height: int = 36):
         return None
 
 
-def _watermark(canvas, draw):
-    emoji, line = random.choice(WATERMARKS)
-    text = f"{line} • {CHANNEL}"
-    font = _font(30, True)
-    draw.rectangle((0, H - 56, W, H), fill=(0, 0, 0))
-    draw.rectangle((0, H - 58, W, H - 56), fill=(255, 196, 60))
+def _watermark(canvas, draw, t):
+    lines = [l.split("|", 1) for l in t["lines"].splitlines() if l.strip()]
+    pick = random.choice(lines) if lines else [""]
+    emoji, line = pick if len(pick) == 2 else ("", pick[0])
+    text = " • ".join(filter(None, [line.strip(), t["channel"].strip()]))
+    size = 30
+    while size > 16 and draw.textlength(text, font=_font(size, True)) > W - 100:
+        size -= 2
+    font = _font(size, True)
+    draw.rectangle((0, H - 56, W, H), fill=t["strip"])
+    draw.rectangle((0, H - 58, W, H - 56), fill=t["accent"])
 
-    icon = _emoji(emoji)
+    icon = _emoji(emoji.strip()) if emoji.strip() else None
     extra = icon.width + 14 if icon else 0
     x = int((W - extra - draw.textlength(text, font=font)) / 2)
     if icon:
         canvas.paste(icon, (x, H - 46), icon)
     draw.text((x + extra, H - 28), text, font=font, fill="white", anchor="lm")
+
+
+def _logo(canvas, t):
+    try:
+        raw = base64.b64decode(t["logo"].split(",", 1)[1])
+        logo = Image.open(io.BytesIO(raw)).convert("RGBA")
+        logo.thumbnail((int(t["logo_size"]) * 3, int(t["logo_size"])))
+        vert, horiz = t["logo_pos"].split("-")
+        x = 24 if horiz == "left" else W - 24 - logo.width
+        y = 20 if vert == "top" else H - 76 - logo.height
+        canvas.paste(logo, (x, y), logo)
+    except Exception as e:
+        log.warning(f"[poster] logo fail: {e}")
 
 
 def _find(pattern: str, text: str) -> str:
@@ -143,62 +153,77 @@ def _wrap(draw, text: str, font, width: int) -> list:
     return lines + [line]
 
 
-def _render(name: str, sub: str, rows: list, poster) -> bytes:
+def render(name: str, sub: str, rows: list, poster, t: dict) -> bytes:
     if poster:
-        bg = ImageOps.fit(poster, (W, H)).filter(ImageFilter.GaussianBlur(28))
-        canvas = Image.blend(bg, Image.new("RGB", (W, H), (8, 10, 18)), 0.72)
+        bg = ImageOps.fit(poster, (W, H)).filter(ImageFilter.GaussianBlur(int(t["blur"])))
+        canvas = Image.blend(bg, Image.new("RGB", (W, H), t["bg"]), int(t["dark"]) / 100)
     else:
-        canvas = Image.new("RGB", (W, H), (16, 20, 34))
+        canvas = Image.new("RGB", (W, H), t["bg"])
     draw = ImageDraw.Draw(canvas)
 
-    # Right side poster
-    box = (440, 600)
+    bottom = H - 58 if t["wm_on"] else H
+    on_left = t["layout"] == "left"
+    radius, border = int(t["radius"]), int(t["border"])
     if poster:
-        art = ImageOps.contain(poster, box, Image.LANCZOS)
-        x, y = W - 40 - art.width, (H - 56 - art.height) // 2
+        art = ImageOps.contain(poster, (440, bottom - 62), Image.LANCZOS)
+        x, y = (40 if on_left else W - 40 - art.width), (bottom - art.height) // 2
         mask = Image.new("L", art.size, 0)
-        ImageDraw.Draw(mask).rounded_rectangle((0, 0, art.width - 1, art.height - 1), 22, fill=255)
+        ImageDraw.Draw(mask).rounded_rectangle((0, 0, art.width - 1, art.height - 1), radius, fill=255)
         canvas.paste(art, (x, y), mask)
+        if border:
+            draw.rounded_rectangle((x, y, x + art.width - 1, y + art.height - 1), radius,
+                                   outline=t["accent"], width=border)
     else:
-        draw.rounded_rectangle((800, 28, 1240, 628), 22, outline=(120, 125, 145), width=3)
-        draw.text((1020, 328), "No Poster", font=_font(40, True), fill=(160, 165, 185), anchor="mm")
+        x = 40 if on_left else 800
+        draw.rounded_rectangle((x, 30, x + 440, bottom - 30), radius, outline=t["label"], width=3)
+        draw.text((x + 220, bottom // 2), "No Poster", font=_font(40, True), fill=t["label"], anchor="mm")
 
-    # Left side details
-    left, width = 56, 700
-    for size in (68, 58, 48, 40):
+    left, width = (524 if on_left else 56), 700
+    start = int(t["title_size"])
+    for size in (start, start - 10, start - 20, start - 28):
+        size = max(size, 24)
         font = _font(size, True)
         lines = _wrap(draw, name, font, width)
         if len(lines) <= 2:
             break
 
-    y = 52
+    y = 48
     for line in lines[:2]:
-        draw.text((left, y), _fit(draw, line, font, width), font=font, fill="white")
+        draw.text((left, y), _fit(draw, line, font, width), font=font, fill=t["title"])
         y += int(size * 1.2)
-
     if sub:
-        draw.text((left, y + 4), _fit(draw, sub, _font(30, True), width),
-                  font=_font(30, True), fill=(255, 196, 60))
+        draw.text((left, y + 4), _fit(draw, sub, _font(30, True), width), font=_font(30, True), fill=t["accent"])
         y += 48
-    draw.rectangle((left, y + 8, left + 120, y + 14), fill=(255, 196, 60))
-    y += 38
+    draw.rectangle((left, y + 8, left + 120, y + 14), fill=t["accent"])
+    y += 32
 
-    for key, value in rows:
-        draw.text((left, y), key, font=_font(28, True), fill=(165, 175, 200))
-        draw.text((left + 180, y), _fit(draw, value, _font(28), width - 180), font=_font(28), fill="white")
-        y += 40
+    data = dict(rows)
+    wanted = [f.strip() for f in t["fields"].split(",") if f.strip() in data]
+    if wanted:
+        rs = int(t["row_size"])
+        step = min(int(rs * 1.6), (bottom - y - 8) // len(wanted))
+        rs = min(rs, max(step - 8, 12))
+        col = int(rs * 6.4)
+        for key in wanted:
+            draw.text((left, y), key, font=_font(rs, True), fill=t["label"])
+            draw.text((left + col, y), _fit(draw, data[key], _font(rs), width - col), font=_font(rs), fill=t["value"])
+            y += step
 
-    _watermark(canvas, draw)
+    if t["wm_on"]:
+        _watermark(canvas, draw, t)
+    if t["logo"]:
+        _logo(canvas, t)
 
     out = io.BytesIO()
     canvas.save(out, "JPEG", quality=88)
     return out.getvalue()
 
 
-def make_router(session, base_url: str, clean_title) -> APIRouter:
+def make_router(session, clean_title) -> APIRouter:
     router = APIRouter()
 
-    def build(post_id: str):
+    def build(post_id: str, cfg: dict):
+        base_url = cfg["base_url"]
         page = session.get(urljoin(base_url, f"movie/{quote(post_id, safe='()[]%,+-._')}.html"), timeout=15)
         page.raise_for_status()
         soup = BeautifulSoup(page.text, "html.parser")
@@ -226,7 +251,7 @@ def make_router(session, base_url: str, clean_title) -> APIRouter:
             _find(r"part\s*\d+", title),
             _find(r"extended(?: cut)?|unrated|uncut|org", title).upper(),
         ]))
-        data = _render(name, sub, _rows(title, _page_details(soup)), poster)
+        data = render(name, sub, _rows(title, _page_details(soup)), poster, cfg["theme"])
         return data, poster is not None
 
     @router.api_route("/poster/{post_id}.jpg", methods=["GET", "HEAD"])
@@ -234,21 +259,23 @@ def make_router(session, base_url: str, clean_title) -> APIRouter:
         if ".." in post_id or "\\" in post_id:
             return Response(status_code=404)
 
+        cfg = get_settings()
+        key = (post_id, cfg["version"])
         with _CACHE_LOCK:
-            data = _CACHE.get(post_id)
+            data = _CACHE.get(key)
         ok = data is not None
 
         if not ok:
             try:
                 with _RENDER_SLOTS:
-                    data, ok = build(post_id)
+                    data, ok = build(post_id, cfg)
             except Exception as e:
                 log.warning(f"[poster] fail ({post_id}): {e}")
                 return Response(status_code=502)
 
             if ok:  # "No Poster" wali image cache nahi hoti, dobara try hoga
                 with _CACHE_LOCK:
-                    _CACHE[post_id] = data
+                    _CACHE[key] = data
                     while len(_CACHE) > CACHE_MAX:
                         _CACHE.popitem(last=False)
 
