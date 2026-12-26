@@ -9,8 +9,8 @@ skymovieshd.free (homepage)
    └── hubcloud.*    → gamerxyt → fsl + 10gbps + pixel
 
 Har post ka sirf 1 link: priority FSL → 10Gbps → Pixel
-Thumbnail: TMDB landscape backdrop (w780), fail hone par default.
-Refresh par sirf NEW posts aayenge (seen_ids memory me).
+Thumbnail: /poster/<post_id>.jpg (details + poster, movie page se).
+Refresh par saare posts aayenge; mil chuke links memory cache se.
 
 Env vars:
   TMDB_API_KEY  → TMDB v3 API key
@@ -35,6 +35,7 @@ from bs4 import BeautifulSoup
 from urllib.parse import urljoin, urlparse
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
+from poster import make_router, poster_link
 
 logging.basicConfig(
     level=logging.INFO,
@@ -70,8 +71,9 @@ SITE_REGEX = re.compile(
     re.IGNORECASE,
 )
 
-# ✅ Memory state — pehle bheje gaye post_id + TMDB cache
-SEEN_IDS = set()
+# ✅ Memory state — mp4 link cache + TMDB cache
+MP4_CACHE = {}   # post_id → (mp4_url, saved_at)
+MP4_TTL = int(os.environ.get("MP4_TTL", str(3 * 3600)))   # seconds
 TMDB_CACHE = {}
 BUILD_LOCK = threading.Lock()   # do refresh ek saath aaye to duplicate na ho
 
@@ -508,41 +510,37 @@ def find_best_link(movie_url: str):
 
 # ══════════════════════════════════════════════
 # 🎯  BUILD RESPONSE (sequential, ek-ek post)
-# Sirf NEW posts — purane skip (link scrape + TMDB dono)
+# Saare posts — cached link dobara scrape nahi hota
 # ══════════════════════════════════════════════
 
 def build_data() -> dict:
     with BUILD_LOCK:
         posts = fetch_latest_posts()
-        new_posts = [p for p in posts if p["post_id"] not in SEEN_IDS]
-        log.info(f"[{SOURCE_NAME}] {len(new_posts)} new / {len(posts)} total")
 
         out = []
 
-        for post in new_posts:
+        for post in posts:
             mp4_url = None
-            try:
-                best = find_best_link(post["url"])
-                if best:
-                    mp4_url = best["url"]
-            except Exception as e:
-                log.error(f"[{SOURCE_NAME}] Post fail ({post['post_id']}): {e}")
-
-            # TMDB alag — iska error link scraping ko nahi rokta
-            thumbnail = get_thumbnail(post["title"])
-
-            # Link mila tabhi "seen" — warna agli refresh par dobara try hoga
-            if mp4_url:
-                SEEN_IDS.add(post["post_id"])
+            cached = MP4_CACHE.get(post["post_id"])
+            if cached and time.time() - cached[1] < MP4_TTL:
+                mp4_url = cached[0]
+            else:
+                try:
+                    best = find_best_link(post["url"])
+                    if best:
+                        mp4_url = best["url"]
+                        MP4_CACHE[post["post_id"]] = (mp4_url, time.time())
+                except Exception as e:
+                    log.error(f"[{SOURCE_NAME}] Post fail ({post['post_id']}): {e}")
+                time.sleep(1)
 
             out.append({
                 "post_id":   post["post_id"],
                 "title":     post["title"],
-                "thumbnail": thumbnail,
+                "thumbnail": poster_link(post["post_id"]),
                 "mp4_url":   mp4_url,
                 "page_url":  post["url"],
             })
-            time.sleep(1)
 
         return {"success": True, "posts": out}
 
@@ -551,6 +549,7 @@ def build_data() -> dict:
 # ══════════════════════════════════════════════
 
 app = FastAPI(title=SOURCE_NAME)
+app.include_router(make_router(SESSION, BASE_URL, _clean_title))
 
 
 @app.get("/")
