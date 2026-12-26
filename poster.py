@@ -2,6 +2,7 @@
 import io
 import os
 import re
+import random
 import logging
 import threading
 from collections import OrderedDict
@@ -20,6 +21,16 @@ _CACHE_LOCK = threading.Lock()
 _RENDER_SLOTS = threading.Semaphore(3)
 
 FONT_DIR = "/usr/share/fonts/truetype/dejavu/"
+EMOJI_FONT = "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf"
+
+CHANNEL = "@SkyHub4u"
+WATERMARKS = [   # har poster par random ek line
+    ("📥", "Download & Watch Online"),
+    ("🔥", "Latest Movies & Web Series Daily"),
+    ("🎬", "Join for More"),
+    ("⚡", "Fast Direct Links"),
+    ("🍿", "Popcorn Ready? Join Now"),
+]
 
 
 def poster_link(post_id: str) -> str:
@@ -34,6 +45,32 @@ def _font(size: int, bold: bool = False):
         return ImageFont.truetype(FONT_DIR + ("DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf"), size)
     except OSError:
         return ImageFont.load_default(size)
+
+
+def _emoji(char: str, height: int = 36):
+    try:
+        font = ImageFont.truetype(EMOJI_FONT, 109)   # color font ka fixed size
+        img = Image.new("RGBA", (160, 150), (0, 0, 0, 0))
+        ImageDraw.Draw(img).text((10, 10), char, font=font, embedded_color=True)
+        img = img.crop(img.getbbox())
+        return img.resize((round(img.width * height / img.height), height), Image.LANCZOS)
+    except Exception:
+        return None
+
+
+def _watermark(canvas, draw):
+    emoji, line = random.choice(WATERMARKS)
+    text = f"{line} • {CHANNEL}"
+    font = _font(30, True)
+    draw.rectangle((0, H - 56, W, H), fill=(0, 0, 0))
+    draw.rectangle((0, H - 58, W, H - 56), fill=(255, 196, 60))
+
+    icon = _emoji(emoji)
+    extra = icon.width + 14 if icon else 0
+    x = int((W - extra - draw.textlength(text, font=font)) / 2)
+    if icon:
+        canvas.paste(icon, (x, H - 46), icon)
+    draw.text((x + extra, H - 28), text, font=font, fill="white", anchor="lm")
 
 
 def _find(pattern: str, text: str) -> str:
@@ -115,16 +152,16 @@ def _render(name: str, sub: str, rows: list, poster) -> bytes:
     draw = ImageDraw.Draw(canvas)
 
     # Right side poster
-    box = (440, 640)
+    box = (440, 600)
     if poster:
         art = ImageOps.contain(poster, box, Image.LANCZOS)
-        x, y = W - 40 - art.width, (H - art.height) // 2
+        x, y = W - 40 - art.width, (H - 56 - art.height) // 2
         mask = Image.new("L", art.size, 0)
         ImageDraw.Draw(mask).rounded_rectangle((0, 0, art.width - 1, art.height - 1), 22, fill=255)
         canvas.paste(art, (x, y), mask)
     else:
-        draw.rounded_rectangle((800, 40, 1240, 680), 22, outline=(120, 125, 145), width=3)
-        draw.text((1020, 360), "No Poster", font=_font(40, True), fill=(160, 165, 185), anchor="mm")
+        draw.rounded_rectangle((800, 28, 1240, 628), 22, outline=(120, 125, 145), width=3)
+        draw.text((1020, 328), "No Poster", font=_font(40, True), fill=(160, 165, 185), anchor="mm")
 
     # Left side details
     left, width = 56, 700
@@ -149,7 +186,9 @@ def _render(name: str, sub: str, rows: list, poster) -> bytes:
     for key, value in rows:
         draw.text((left, y), key, font=_font(28, True), fill=(165, 175, 200))
         draw.text((left + 180, y), _fit(draw, value, _font(28), width - 180), font=_font(28), fill="white")
-        y += 45
+        y += 40
+
+    _watermark(canvas, draw)
 
     out = io.BytesIO()
     canvas.save(out, "JPEG", quality=88)
