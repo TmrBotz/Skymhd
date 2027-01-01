@@ -34,6 +34,8 @@ from urllib.parse import urljoin, urlparse
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from poster import make_router, poster_link
+from admin import make_admin_router
+from db import posts as POSTS, queue as QUEUE, get_settings, save_settings
 
 logging.basicConfig(
     level=logging.INFO,
@@ -61,17 +63,6 @@ SITE_REGEX = re.compile(
     re.IGNORECASE,
 )
 
-# ✅ Memory state — pehle bheje gaye post_id
-SEEN_IDS = set()
-
-# ✅ Koi naya post na ho tab ye jayega
-DEMO_POST = {
-    "post_id":   "demo-post",
-    "title":     "Demo Post - No New Post",
-    "thumbnail": "https://placehold.co/1280x720/png?text=No+New+Post",
-    "mp4_url":   "https://www.w3schools.com/html/mov_bbb.mp4",
-    "page_url":  "https://example.com/demo-post",
-}
 BUILD_LOCK = threading.Lock()   # do refresh ek saath aaye to duplicate na ho
 
 # ══════════════════════════════════════════════
@@ -222,12 +213,6 @@ def _resolve_howblogs(url: str) -> list:
 # Returns: [{"label": str, "url": str}, ...]
 # ══════════════════════════════════════════════
 
-def _pixel_direct(url: str) -> str:
-    """pixeldrain.*/u/{id} → pixeldrain.dev/api/file/{id}?download"""
-    m = re.search(r'pixeldrain\.\w+/u/([A-Za-z0-9_-]+)', url)
-    return f"https://pixeldrain.dev/api/file/{m.group(1)}?download" if m else url
-
-
 def _resolve_hubcloud(url: str) -> list:
     log.info(f"  [hubcloud] Resolving: {url}")
     links = []
@@ -292,10 +277,6 @@ def _resolve_hubcloud(url: str) -> list:
 
     except Exception as e:
         log.warning(f"  [hubcloud] Step2 error: {e}")
-
-    for link in links:
-        if link["server"] == "pixel":
-            link["url"] = _pixel_direct(link["url"])
 
     return links
 
@@ -422,44 +403,89 @@ def find_best_link(movie_url: str):
 # Sirf NEW posts — purane skip; kuch naya nahi to demo
 # ══════════════════════════════════════════════
 
+def _apply_settings() -> dict:
+    global BASE_URL
+    cfg = get_settings()
+    BASE_URL = cfg["base_url"]
+    return cfg
+
+
+def _process(post: dict):
+    """Link nikalo aur DB me save karo. Link na mile to status = failed."""
+    mp4_url = None
+    try:
+        best = find_best_link(post["url"])
+        if best:
+            mp4_url = best["url"]
+    except Exception as e:
+        log.error(f"[{SOURCE_NAME}] Post fail ({post['post_id']}): {e}")
+
+    item = {
+        "post_id":   post["post_id"],
+        "title":     post["title"],
+        "thumbnail": poster_link(post["post_id"]),
+        "mp4_url":   mp4_url,
+        "page_url":  post["url"],
+    }
+    POSTS.update_one({"_id": post["post_id"]},
+                     {"$set": {**item, "status": "sent" if mp4_url else "failed", "updated": time.time()}},
+                     upsert=True)
+    time.sleep(1)
+    return item
+
+
+def _queued_post(post_id: str) -> dict:
+    url = urljoin(BASE_URL, f"movie/{post_id}.html")
+    title = post_id.replace("-", " ")
+    try:
+        soup = BeautifulSoup(SESSION.get(url, timeout=15).text, "html.parser")
+        heading = soup.select_one("div.Robiul b")
+        if heading:
+            title = heading.get_text(" ", strip=True)
+    except Exception as e:
+        log.warning(f"[{SOURCE_NAME}] Title fail ({post_id}): {e}")
+    return {"post_id": post_id, "title": title, "url": url}
+
+
 def build_data() -> dict:
     with BUILD_LOCK:
-        posts = fetch_latest_posts()
-        new_posts = [p for p in posts if p["post_id"] not in SEEN_IDS]
-        log.info(f"[{SOURCE_NAME}] {len(new_posts)} new / {len(posts)} total")
+        cfg = _apply_settings()
+        save_settings({"last_call": time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime())})
 
+        # 1) Admin queue pehle — sirf wahi posts
         out = []
+        for q in list(QUEUE.find().sort("added", 1).limit(5)):
+            item = _process(_queued_post(q["_id"]))
+            QUEUE.delete_one({"_id": q["_id"]})
+            if item["mp4_url"]:
+                out.append(item)
+        if out:
+            return {"success": True, "posts": out}
 
-        for post in new_posts:
-            mp4_url = None
-            try:
-                best = find_best_link(post["url"])
-                if best:
-                    mp4_url = best["url"]
-            except Exception as e:
-                log.error(f"[{SOURCE_NAME}] Post fail ({post['post_id']}): {e}")
+        # 2) Normal: sirf new posts (failed wale dobara try honge)
+        for post in fetch_latest_posts(cfg["post_limit"]):
+            if not POSTS.find_one({"_id": post["post_id"], "status": "sent"}):
+                out.append(_process(post))
 
-            # Link mila tabhi "seen" — warna agli refresh par dobara try hoga
-            if mp4_url:
-                SEEN_IDS.add(post["post_id"])
-            time.sleep(1)
+        return {"success": True, "posts": out or [cfg["demo"]]}
 
-            out.append({
-                "post_id":   post["post_id"],
-                "title":     post["title"],
-                "thumbnail": poster_link(post["post_id"]),
-                "mp4_url":   mp4_url,
-                "page_url":  post["url"],
-            })
 
-        return {"success": True, "posts": out or [DEMO_POST]}
+def test_homepage(url: str) -> int:
+    global BASE_URL
+    with BUILD_LOCK:
+        old, BASE_URL = BASE_URL, url
+        try:
+            return len(fetch_latest_posts(5))
+        finally:
+            BASE_URL = old
 
 # ══════════════════════════════════════════════
 # 🚀  FASTAPI SERVER
 # ══════════════════════════════════════════════
 
 app = FastAPI(title=SOURCE_NAME)
-app.include_router(make_router(SESSION, BASE_URL, _clean_title))
+app.include_router(make_router(SESSION, _clean_title))
+app.include_router(make_admin_router(test_homepage))
 
 
 @app.get("/")
