@@ -213,6 +213,12 @@ def _resolve_howblogs(url: str) -> list:
 # Returns: [{"label": str, "url": str}, ...]
 # ══════════════════════════════════════════════
 
+def _pixel_direct(url: str) -> str:
+    """pixeldrain.*/u/{id} → pixeldrain.dev/api/file/{id}?download"""
+    m = re.search(r'pixeldrain\.\w+/u/([A-Za-z0-9_-]+)', url)
+    return f"https://pixeldrain.dev/api/file/{m.group(1)}?download" if m else url
+
+
 def _resolve_hubcloud(url: str) -> list:
     log.info(f"  [hubcloud] Resolving: {url}")
     links = []
@@ -277,6 +283,10 @@ def _resolve_hubcloud(url: str) -> list:
 
     except Exception as e:
         log.warning(f"  [hubcloud] Step2 error: {e}")
+
+    for link in links:
+        if link["server"] == "pixel":
+            link["url"] = _pixel_direct(link["url"])
 
     return links
 
