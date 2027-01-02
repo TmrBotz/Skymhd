@@ -17,8 +17,8 @@ Env vars:
   PORT (optional)
 
 Routes:
-  /        → sirf naye posts ka JSON
-  /health  → {"status": "ok"}
+  /new/skymhd  → sirf naye posts ka JSON
+  /, /health   → {"status": "ok"}
 """
 
 import os
@@ -498,8 +498,8 @@ app.include_router(make_router(SESSION, _clean_title))
 app.include_router(make_admin_router(test_homepage))
 
 
-@app.get("/")
-async def root():
+@app.get("/new/skymhd")
+async def new_posts():
     try:
         data = await asyncio.to_thread(build_data)
         return JSONResponse(data)
@@ -511,7 +511,8 @@ async def root():
         )
 
 
-@app.get("/health")
+@app.api_route("/", methods=["GET", "HEAD"])
+@app.api_route("/health", methods=["GET", "HEAD"])
 async def health():
     return {"status": "ok"}
 
