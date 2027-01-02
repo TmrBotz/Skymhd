@@ -517,5 +517,36 @@ async def health():
     return {"status": "ok"}
 
 
+# ══════════════════════════════════════════════
+# 🔗  DIRECT LINK API: /hibcloud?url=<hubcloud link>
+# ══════════════════════════════════════════════
+
+def _hubcloud_data(url: str) -> dict:
+    resp = SESSION.get(url, timeout=15)
+    resp.raise_for_status()
+    soup = BeautifulSoup(resp.text, "html.parser")
+    tag = soup.find("div", class_="card-header") or soup.title
+    title = tag.get_text(" ", strip=True) if tag else ""
+
+    best = _pick_best(_resolve_hubcloud(url))
+    if not best:
+        return {"success": False, "title": title, "url": None, "error": "final link nahi mila"}
+    return {"success": True, "title": title, "server": best["label"], "url": best["url"]}
+
+
+@app.get("/hibcloud")
+@app.get("/hubcloud")
+async def hubcloud_api(url: str = ""):
+    url = url.strip()
+    if not url.startswith("http") or _site_name(url) != "hubcloud":
+        return JSONResponse({"success": False, "error": "sahi hubcloud url do"}, status_code=400)
+    try:
+        data = await asyncio.to_thread(_hubcloud_data, url)
+        return JSONResponse(data, status_code=200 if data["success"] else 502)
+    except Exception as e:
+        log.warning(f"  [hubcloud api] Error: {e}")
+        return JSONResponse({"success": False, "error": "page open nahi hua"}, status_code=502)
+
+
 if __name__ == "__main__":
     uvicorn.run(app, host="0.0.0.0", port=PORT)
