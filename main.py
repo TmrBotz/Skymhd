@@ -528,9 +528,11 @@ def _hubcloud_data(url: str) -> dict:
     tag = soup.find("div", class_="card-header") or soup.title
     title = tag.get_text(" ", strip=True) if tag else ""
 
-    best = _pick_best(_resolve_hubcloud(url))
+    # yahan sirf pixeldrain link chahiye
+    best = next((l for l in _resolve_hubcloud(url)
+                 if l["server"] == "pixel" and "pixeldrain" in l["url"]), None)
     if not best:
-        return {"success": False, "title": title, "url": None, "error": "final link nahi mila"}
+        return {"success": False, "title": title, "url": None, "error": "pixeldrain link nahi mila"}
     return {"success": True, "title": title, "server": best["label"], "url": best["url"]}
 
 
